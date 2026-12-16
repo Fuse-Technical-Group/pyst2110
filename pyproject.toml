@@ -39,7 +39,7 @@ dev = [
 ]
 # tools/mutation_report.py and the advisory mutation workflow. Its own group so
 # the quality gate's sync does not install it.
-mutation = ["mutmut==3.8.1"]
+mutation = ["mutmut==3.10.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pyst2110"]
