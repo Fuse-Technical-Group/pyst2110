@@ -19,3 +19,6 @@ vendor/
 
 # mutmut's working copy (tools/mutation_report.py).
 mutants/
+
+# Installed by `vale sync` from the Packages pin in .vale.ini.
+styles/Google/

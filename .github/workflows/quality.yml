@@ -39,18 +39,18 @@ jobs:
       - id: classify
         uses: point-source/flywheel/classify@59758d1940ebe054ce9fdd4b7a7dc79a0cf235e0 # v2.1.0
 
-  # Calls notation's reusable governance lint: Vale prose linting over SPEC.md
-  # and REQUIREMENTS.md, markdownlint-cli2 over the governance docs, SPEC.md
-  # status-line validation, the README heading profile, and the §slug
+  # Calls notation's reusable governance lint: Vale prose linting over SPEC.md,
+  # REQUIREMENTS.md and README.md, markdownlint-cli2 over the governance docs,
+  # SPEC.md status-line validation, the README heading profile, and the §slug
   # heading-addressing grammar. The job key stays `governance`, so it also
   # reports as `governance / lint`.
   governance:
     needs: classify
     if: needs.classify.outputs.derived_release_commit != 'true' && needs.classify.outputs.promotion_pr != 'true'
-    # Pinned to the commit behind notation--v0.2.12. notation's release tags
+    # Pinned to the commit behind notation--v0.2.26. notation's release tags
     # use a notation--v* prefix, which Dependabot may not auto-track — bump
     # manually if it does not.
-    uses: repentsinner/symphonize/.github/workflows/governance-lint.yml@1025d00f32bb7ffdfcddf0385be8e0935559b8c9 # notation--v0.2.12
+    uses: repentsinner/symphonize/.github/workflows/governance-lint.yml@abe7619a55234c215eb8f737959a4d57d9bb60ef # notation--v0.2.26
     with:
       readme-type: library
 
