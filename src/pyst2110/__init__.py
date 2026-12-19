@@ -57,9 +57,11 @@ from pyst2110.sdp import SdpVideo as SdpVideo
 from pyst2110.sdp import constituent_sdps as constituent_sdps
 from pyst2110.sdp import format_dup_sdp as format_dup_sdp
 from pyst2110.sdp import format_group_sdp as format_group_sdp
+from pyst2110.sdp import format_redundant_group_sdp as format_redundant_group_sdp
 from pyst2110.sdp import format_sdp as format_sdp
 from pyst2110.sdp import parse_dup_sdp as parse_dup_sdp
 from pyst2110.sdp import parse_group_sdp as parse_group_sdp
+from pyst2110.sdp import parse_redundant_group_sdp as parse_redundant_group_sdp
 from pyst2110.sdp import parse_sdp as parse_sdp
 from pyst2110.sdp import parse_video_format as parse_video_format
 from pyst2110.timing import Limits as Limits
@@ -117,6 +119,7 @@ __all__ = [
     "fits_raster",
     "format_dup_sdp",
     "format_group_sdp",
+    "format_redundant_group_sdp",
     "format_sdp",
     "frame_boundaries",
     "frame_bytes",
@@ -129,6 +132,7 @@ __all__ = [
     "parse_dup_sdp",
     "parse_group_sdp",
     "parse_payload_headers",
+    "parse_redundant_group_sdp",
     "parse_rtp",
     "parse_sdp",
     "parse_video_format",

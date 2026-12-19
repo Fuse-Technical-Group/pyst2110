@@ -24,8 +24,10 @@ from pyst2110.sdp import (
     SdpVideo,
     constituent_sdps,
     format_group_sdp,
+    format_redundant_group_sdp,
     parse_dup_sdp,
     parse_group_sdp,
+    parse_redundant_group_sdp,
     parse_sdp,
     parse_video_format,
 )
@@ -545,3 +547,203 @@ def test_a_document_that_is_no_group_does_not_split():
     single = _annex_block("1", "239.252.0.0").replace("a=mid:1\n", "")
     with pytest.raises(ValueError, match="parse_sdp"):
         constituent_sdps(_ANNEX_HEADER + single)
+
+
+# ST 2022-7 over a group, RP 2110-23 section 5.4: the division's group line
+# duplicated, the primary constituents tagged 1P to NP and the secondary ones
+# 1S to NS, and each constituent's two streams paired by an RFC 7104
+# a=group:DUP line, the primary's tag first. Annex D is the reference.
+
+
+def _redundant(
+    semantics: str = MULTI_SD,
+    *,
+    primary_line: str = "",
+    secondary_line: str = "",
+    dup_lines: str = "",
+) -> str:
+    return (
+        _ANNEX_HEADER
+        + (primary_line or f"a=group:{semantics} 1P 2P 3P 4P\n")
+        + (secondary_line or f"a=group:{semantics} 1S 2S 3S 4S\n")
+        + (dup_lines or "".join(f"a=group:DUP {n}P {n}S\n" for n in range(1, 5)))
+        + "".join(_annex_block(f"{n}P", f"239.252.0.{n - 1}") for n in range(1, 5))
+        + "".join(_annex_block(f"{n}S", f"239.252.1.{n - 1}") for n in range(1, 5))
+    )
+
+
+def test_annex_d_reads_as_a_primary_and_a_secondary_square_division():
+    primary, secondary = parse_redundant_group_sdp(_ANNEX_D)
+    assert primary.division == secondary.division == MULTI_SD
+    assert primary.flows == tuple(SdpFlow(f"239.252.0.{n}", 30000) for n in range(4))
+    assert secondary.flows == tuple(SdpFlow(f"239.252.1.{n}", 30000) for n in range(4))
+    assert primary.video == secondary.video
+    assert (primary.essence_width, primary.essence_height) == (3840, 2160)
+
+
+def test_the_primary_is_the_group_the_dup_lines_name_first():
+    """Section 5.4: "<identifier_1> shall correspond to the primary group",
+    whatever order the two group lines are written in."""
+    text = _redundant(
+        primary_line="a=group:MULTI-SD 1S 2S 3S 4S\n",
+        secondary_line="a=group:MULTI-SD 1P 2P 3P 4P\n",
+    )
+    primary, _ = parse_redundant_group_sdp(text)
+    assert primary.flows[0].destination_ip == "239.252.0.0"
+
+
+def test_a_group_protecting_only_some_constituents_is_refused():
+    """Section 5.4: "Either all of the constituent streams, or none of the
+    streams shall be protected"."""
+    dup = "".join(f"a=group:DUP {n}P {n}S\n" for n in range(1, 4))
+    with pytest.raises(ValueError, match="all"):
+        parse_redundant_group_sdp(_redundant(dup_lines=dup))
+
+
+def test_a_dup_line_pairing_two_constituents_is_refused():
+    """A pair of different sub-images protects neither."""
+    dup = "a=group:DUP 1P 2S\na=group:DUP 2P 1S\na=group:DUP 3P 3S\na=group:DUP 4P 4S\n"
+    with pytest.raises(ValueError, match="1P"):
+        parse_redundant_group_sdp(_redundant(dup_lines=dup))
+
+
+def test_a_dup_line_naming_both_streams_of_one_group_is_refused():
+    dup = "a=group:DUP 1P 2P\n" + "".join(
+        f"a=group:DUP {n}P {n}S\n" for n in range(2, 5)
+    )
+    with pytest.raises(ValueError, match="DUP"):
+        parse_redundant_group_sdp(_redundant(dup_lines=dup))
+
+
+def test_groups_of_two_divisions_are_refused():
+    text = _redundant(secondary_line="a=group:MULTI-2SI 1S 2S 3S 4S\n")
+    with pytest.raises(ValueError, match="MULTI-2SI"):
+        parse_redundant_group_sdp(text)
+
+
+def test_a_redundant_numbered_tag_out_of_its_position_is_refused():
+    text = _redundant(primary_line="a=group:MULTI-SD 2P 1P 3P 4P\n").replace(
+        "a=group:DUP 1P 1S\na=group:DUP 2P 2S\n",
+        "a=group:DUP 2P 1S\na=group:DUP 1P 2S\n",
+    )
+    with pytest.raises(ValueError, match="position"):
+        parse_redundant_group_sdp(text)
+
+
+def test_a_secondary_of_another_format_is_refused():
+    blocks = _ANNEX_D.split("m=video")
+    blocks[5] = blocks[5].replace("depth=10", "depth=12")
+    with pytest.raises(ValueError, match="depth"):
+        parse_redundant_group_sdp("m=video".join(blocks))
+
+
+def test_a_duplicate_of_another_time_offset_warns():
+    """Section 5.4: "The primary and duplicate stream shall not have
+    different time offsets"."""
+    blocks = _ANNEX_D.split("m=video")
+    blocks[5] = blocks[5].replace("SSN=ST2110-20:2017", "SSN=ST2110-20:2017; TROFF=40")
+    with pytest.warns(SdpConformanceWarning, match="TROFF"):
+        parse_redundant_group_sdp("m=video".join(blocks))
+
+
+def test_a_redundant_pair_naming_one_path_twice_is_refused():
+    text = _ANNEX_D.replace("239.252.1.2\n", "239.252.0.2\n")
+    with pytest.raises(ValueError, match="one path"):
+        parse_redundant_group_sdp(text)
+
+
+def test_a_group_with_no_redundancy_is_read_by_the_group_parse():
+    with pytest.raises(ValueError, match="parse_group_sdp"):
+        parse_redundant_group_sdp(_ANNEX_B)
+
+
+def test_a_redundant_temporal_division_is_refused_by_name():
+    with pytest.raises(ValueError, match="PHASED"):
+        parse_redundant_group_sdp(_redundant("PHASED"))
+
+
+@pytest.mark.parametrize("parse", [parse_group_sdp, parse_dup_sdp, parse_sdp])
+def test_the_other_parses_refuse_a_redundant_group_naming_its_parse(parse):
+    with pytest.raises(ValueError, match="parse_redundant_group_sdp"):
+        parse(_ANNEX_D)
+
+
+# Writing.
+
+_PAIRED_SUB_IMAGE = SdpVideo(
+    1920, 1080, Fraction(60000, 1001), 10, "YCbCr-4:2:2", "BT709"
+)
+_PRIMARY_FLOWS = [SdpFlow(f"239.252.0.{n}", 30000, "10.200.8.2") for n in range(4)]
+_SECONDARY_FLOWS = [SdpFlow(f"239.252.1.{n}", 30000, "10.200.9.2") for n in range(4)]
+
+
+def test_an_emitted_redundant_group_is_the_document_section_5_4_describes():
+    text = format_redundant_group_sdp(
+        _PRIMARY_FLOWS, _SECONDARY_FLOWS, _PAIRED_SUB_IMAGE, division=MULTI_SD
+    )
+    lines = text.split("\r\n")
+    assert "a=group:MULTI-SD 1P 2P 3P 4P" in lines
+    assert "a=group:MULTI-SD 1S 2S 3S 4S" in lines
+    assert [line for line in lines if line.startswith("a=group:DUP")] == [
+        f"a=group:DUP {n}P {n}S" for n in range(1, 5)
+    ]
+    # Each section ends with its a=mid:, primaries first (Annex D).
+    mids = [i for i, line in enumerate(lines) if line.startswith("a=mid:")]
+    assert [lines[i] for i in mids] == [f"a=mid:{n}P" for n in range(1, 5)] + [
+        f"a=mid:{n}S" for n in range(1, 5)
+    ]
+    for i in mids:
+        assert lines[i + 1].startswith("m=video") or lines[i + 1] == ""
+
+
+@pytest.mark.parametrize("division", [MULTI_2SI, MULTI_SD])
+def test_an_emitted_redundant_group_parses_back(division):
+    text = format_redundant_group_sdp(
+        _PRIMARY_FLOWS, _SECONDARY_FLOWS, _PAIRED_SUB_IMAGE, division=division
+    )
+    primary, secondary = parse_redundant_group_sdp(text)
+    assert list(primary.flows) == _PRIMARY_FLOWS
+    assert list(secondary.flows) == _SECONDARY_FLOWS
+    assert primary.video == secondary.video == _PAIRED_SUB_IMAGE
+    assert primary.division == division
+
+
+def test_groups_of_unequal_counts_are_not_written():
+    with pytest.raises(ValueError, match="every constituent"):
+        format_redundant_group_sdp(
+            _PRIMARY_FLOWS, _SECONDARY_FLOWS[:3], _PAIRED_SUB_IMAGE
+        )
+
+
+def test_a_pair_on_one_path_is_not_written():
+    secondary = [_PRIMARY_FLOWS[0], *_SECONDARY_FLOWS[1:]]
+    with pytest.raises(ValueError, match="one path"):
+        format_redundant_group_sdp(_PRIMARY_FLOWS, secondary, _PAIRED_SUB_IMAGE)
+
+
+def test_a_secondary_group_sharing_a_multicast_address_is_not_written():
+    secondary = [
+        *_SECONDARY_FLOWS[:3],
+        replace(
+            _SECONDARY_FLOWS[3], destination_ip="239.252.1.0", destination_port=30002
+        ),
+    ]
+    with pytest.raises(ValueError, match=r"5\.6"):
+        format_redundant_group_sdp(_PRIMARY_FLOWS, secondary, _PAIRED_SUB_IMAGE)
+
+
+def test_a_redundant_temporal_division_is_not_written():
+    with pytest.raises(ValueError, match="PHASED"):
+        format_redundant_group_sdp(
+            _PRIMARY_FLOWS, _SECONDARY_FLOWS, _PAIRED_SUB_IMAGE, division="PHASED"
+        )
+
+
+@pytest.mark.parametrize("parse", [parse_group_sdp, parse_redundant_group_sdp])
+def test_a_troff_warning_names_the_caller_of_either_group_parse(parse):
+    text = _ANNEX_D if parse is parse_redundant_group_sdp else _ANNEX_B
+    blocks = text.split("m=video")
+    blocks[1] = blocks[1].replace("SSN=ST2110-20:2017", "SSN=ST2110-20:2017; TROFF=40")
+    with pytest.warns(SdpConformanceWarning, match="TROFF") as record:
+        parse("m=video".join(blocks))
+    assert record[0].filename == __file__
