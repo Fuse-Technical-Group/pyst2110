@@ -54,6 +54,7 @@ from pyst2110.sdp import SdpConformanceWarning as SdpConformanceWarning
 from pyst2110.sdp import SdpFlow as SdpFlow
 from pyst2110.sdp import SdpGroup as SdpGroup
 from pyst2110.sdp import SdpVideo as SdpVideo
+from pyst2110.sdp import constituent_sdps as constituent_sdps
 from pyst2110.sdp import format_dup_sdp as format_dup_sdp
 from pyst2110.sdp import format_group_sdp as format_group_sdp
 from pyst2110.sdp import format_sdp as format_sdp
@@ -112,6 +113,7 @@ __all__ = [
     "byte_offset",
     "c_inst",
     "choose_payload_size",
+    "constituent_sdps",
     "fits_raster",
     "format_dup_sdp",
     "format_group_sdp",

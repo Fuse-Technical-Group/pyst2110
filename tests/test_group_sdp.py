@@ -22,6 +22,7 @@ from pyst2110.sdp import (
     SdpFlow,
     SdpGroup,
     SdpVideo,
+    constituent_sdps,
     format_group_sdp,
     parse_dup_sdp,
     parse_group_sdp,
@@ -479,3 +480,68 @@ def test_a_group_offer_carries_the_sender_type_and_any_source_it_is_given():
     assert text.count("TP=2110TPW") == len(_FLOWS)
     with pytest.raises(ValueError, match="names no sender"):
         format_group_sdp(sourceless, _SUB_IMAGE)
+
+
+# RP 2110-23 section 5.3: "An SDP object for each RTP stream shall be
+# constructed in accordance with the provisions of SMPTE ST 2110-10. In
+# addition, an SDP object which describes all the constituent streams shall
+# be constructed". constituent_sdps derives the first kind from the second.
+
+
+def test_each_constituent_of_annex_b_is_a_single_flow_offer_of_its_own():
+    group = parse_group_sdp(_ANNEX_B)
+    documents = constituent_sdps(_ANNEX_B)
+    assert len(documents) == 4
+    for flow, document in zip(group.flows, documents, strict=True):
+        assert parse_sdp(document) == flow
+        assert parse_video_format(document) == group.video
+
+
+def test_a_constituent_offer_carries_no_grouping():
+    for document in constituent_sdps(_ANNEX_B):
+        assert "a=group:" not in document
+        assert "a=mid:" not in document
+        assert document.count("m=video") == 1
+
+
+def test_a_constituent_offer_keeps_the_session_and_its_own_block_verbatim():
+    """Whatever the group's writer stated stays stated: the session's origin
+    and name, and a block's clock attributes, which ST 2110-10 section 8
+    requires of every stream description."""
+    clock = "a=ts-refclk:localmac=00-11-22-33-44-55\na=mediaclk:direct=0\n"
+    text = _ANNEX_B.replace("a=mid:", f"{clock}a=mid:")
+    for document in constituent_sdps(text):
+        lines = document.splitlines()
+        assert lines[:3] == ["v=0", "o=- 0 0 IN IP4 10.200.8.2", "s=Video 1"]
+        assert "a=ts-refclk:localmac=00-11-22-33-44-55" in lines
+        assert "a=mediaclk:direct=0" in lines
+
+
+def test_constituent_offers_come_back_in_group_order():
+    blocks = [_annex_block(str(n), f"239.252.0.{n}") for n in (1, 2, 3, 4)]
+    text = _ANNEX_HEADER + "a=group:MULTI-2SI 1 2 3 4\n" + "".join(blocks[::-1])
+    assert [parse_sdp(d).destination_ip for d in constituent_sdps(text)] == [
+        "239.252.0.1",
+        "239.252.0.2",
+        "239.252.0.3",
+        "239.252.0.4",
+    ]
+
+
+def test_constituent_offers_end_each_record_with_crlf():
+    for document in constituent_sdps(_ANNEX_B):
+        assert document.endswith("\r\n")
+        assert "\n" not in document.replace("\r\n", "")
+
+
+def test_a_written_group_splits_into_the_flows_it_was_written_from():
+    flows = [SdpFlow(f"239.100.0.{n}", 20000, "192.168.100.2") for n in range(1, 5)]
+    video = SdpVideo(1920, 1080, Fraction(50), 10, "YCbCr-4:2:2", "BT709")
+    documents = constituent_sdps(format_group_sdp(flows, video))
+    assert [parse_sdp(document) for document in documents] == flows
+
+
+def test_a_document_that_is_no_group_does_not_split():
+    single = _annex_block("1", "239.252.0.0").replace("a=mid:1\n", "")
+    with pytest.raises(ValueError, match="parse_sdp"):
+        constituent_sdps(_ANNEX_HEADER + single)

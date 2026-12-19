@@ -1056,6 +1056,22 @@ and `S` tags and pairs each constituent with `a=group:DUP`. Both the group
 parse and the pair parse refuse that document by name (§road:future): it is
 a group of pairs, and each parse reads half of it.
 
+**Each constituent also has an offer of its own.** RP 2110-23 section 5.3
+asks for "an SDP object for each RTP stream" built to ST 2110-10, in
+addition to the group document. `constituent_sdps` derives those from the
+group: each is the group's session-level lines without the `a=group:`
+line, then one constituent's block without its `a=mid:` line, in group
+order. A receiver or a controller that handles a constituent as one ST
+2110-20 flow, as an NMOS registry does for each sender, reads that offer
+with `parse_sdp`. The group is parsed first, so only a document the group
+parse reads is split.
+
+*Why derive the offers from the group's text rather than write each one*:
+a caller adds what this library does not model, such as ST 2110-10's
+clock attributes, to the document it serves. Copying the block verbatim
+keeps a constituent's offer identical to that constituent's part of the
+group, so the two cannot drift.
+
 **The division is a pure mapping between positions.** `pyst2110.division`
 maps an essence pixel to a constituent and a sub-image pixel and back,
 closed form and vectorised over coordinate arrays, for each mode and count.
