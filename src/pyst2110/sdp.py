@@ -459,6 +459,36 @@ def parse_group_sdp(text: str) -> SdpGroup:
     return SdpGroup(division, flows, video)
 
 
+def constituent_sdps(text: str) -> tuple[str, ...]:
+    """Returns the single-flow offer of each constituent of the RP 2110-23
+    group ``text`` describes, in group order.
+
+    RP 2110-23 section 5.3 asks a sender for "an SDP object for each RTP
+    stream" built to ST 2110-10, and the group document in addition. Each
+    offer here is the group's session-level lines without its ``a=group:``
+    line, then that constituent's own block without its ``a=mid:`` line, so
+    whatever the group's writer stated, a block's clock attributes
+    included, the constituent's offer states too (§spec:multi-stream).
+
+    ``text`` is read by :func:`parse_group_sdp` first, so a document that
+    is not a group, or one that read refuses, raises its ``ValueError``.
+    """
+    group = parse_group_sdp(text)
+    session, media = _sections(text)
+    tags = dict(_division_groups(session))[group.division]
+    sections = _tagged_sections(group.division, tags, _video_sections(session, media))
+    shared = [line for line in session if line and not line.startswith("a=group:")]
+    return tuple(
+        "".join(f"{line}\r\n" for line in (*shared, *_own_lines(section)))
+        for section in sections
+    )
+
+
+def _own_lines(section: _MediaSection) -> list[str]:
+    """A constituent block's lines, less the tag that ties it to its group."""
+    return [line for line in section.lines if line and not line.startswith("a=mid:")]
+
+
 def _check_constituent_flows(flows: Sequence[SdpFlow], tags: Sequence[str]) -> None:
     """Refuse constituents no receiver can tell apart, and warn of ones
     sharing a multicast address, which section 5.6 forbids a sender."""

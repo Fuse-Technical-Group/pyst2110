@@ -182,6 +182,10 @@ raster = {
 x, y = to_essence(2, columns, row, **raster)  # where flow 2's pixels sit
 ```
 
+`constituent_sdps` returns each flow's own single-flow offer, which RP
+2110-23 section 5.3 asks a sender to provide beside the group. A controller
+that routes one flow at a time reads that offer with `parse_sdp`.
+
 `parse_sdp` and `parse_video_format` refuse a group document and name
 `parse_group_sdp` in the error. A single flow read alone is only a part of
 the picture, so treating it as the whole would be wrong.
