@@ -193,8 +193,12 @@ the picture, so treating it as the whole would be wrong.
 `pyst2110.division` maps pixels of the whole picture to pixels of each
 flow and back, in closed form over coordinate arrays. Its `split` and
 `reassemble` functions are the reference that a faster gather is checked
-against. The library refuses by name the time-based `PHASED` division and
-ST 2022-7 redundancy over a group.
+against. The library refuses by name the time-based `PHASED` division.
+
+ST 2022-7 over a group sends each flow of the divided picture twice.
+`format_redundant_group_sdp` writes the offer from a primary and a
+secondary set of flows, and `parse_redundant_group_sdp` returns the two
+groups, primary first.
 
 ## API
 

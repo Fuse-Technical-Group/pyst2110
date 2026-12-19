@@ -1051,10 +1051,33 @@ tell apart. RTP timestamps are on the wire, and §spec:transmit-headers
 stamps them from the frame index, so constituents built from one format and
 one index carry equal timestamps by construction.
 
-ST 2022-7 over a group (section 5.4) duplicates the group line with `P`
-and `S` tags and pairs each constituent with `a=group:DUP`. Both the group
-parse and the pair parse refuse that document by name (§road:future): it is
-a group of pairs, and each parse reads half of it.
+**ST 2022-7 over a group is two groups paired stream by stream.** Section
+5.4 duplicates the division's group line, tagging the primary constituents
+`1P` to `NP` and the secondary ones `1S` to `NS`, and pairs each
+constituent's two streams with an `a=group:DUP` line, the primary's tag
+first. `parse_redundant_group_sdp` reads the document into the primary and
+the secondary group, each an `SdpGroup` the group parse would return, and
+`format_redundant_group_sdp` writes it, primary blocks first as Annex D
+does. The primary is the group the `DUP` lines name first, as section 5.4
+defines it, whatever order the group lines take. The group parse, the pair
+parse and the single-flow parses refuse the document and name
+`parse_redundant_group_sdp`, because each would read part of it.
+
+The parse refuses `DUP` lines that pair only some constituents, since
+section 5.4 protects all of them or none, and lines that pair a primary
+with another position's secondary, which protect neither sub-image. It
+refuses a constituent whose two streams name one address, port and sender,
+as §spec:redundancy refuses such a pair, and two groups of differing
+division, count or format. A stream and its duplicate of differing
+`TROFF`, which section 5.4 forbids a sender, are read with an
+`SdpConformanceWarning`. The writer refuses what the group writer refuses
+of either group, groups of unequal counts, and a constituent's two streams
+on one path.
+
+*Why two groups rather than a pair per constituent*: each group is the
+`SdpGroup` the group parse returns, so a caller that opens one group opens
+the primary or the secondary the same way, and section 5.4 writes the
+document as two groups.
 
 **Each constituent also has an offer of its own.** RP 2110-23 section 5.3
 asks for "an SDP object for each RTP stream" built to ST 2110-10, in
