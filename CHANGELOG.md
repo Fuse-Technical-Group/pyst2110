@@ -1,3 +1,10 @@
+# [0.13.0](https://github.com/Fuse-Technical-Group/pyst2110/compare/v0.12.0...v0.13.0) (2026-12-19)
+
+
+### Features
+
+* **sdp:** read and write ST 2022-7 over an RP 2110-23 group ([b42bde3](https://github.com/Fuse-Technical-Group/pyst2110/commit/b42bde3d3b3379e89ed8a2d20f1a815f93f7537b))
+
 # [0.12.0](https://github.com/Fuse-Technical-Group/pyst2110/compare/v0.11.0...v0.12.0) (2026-12-19)
 
 
