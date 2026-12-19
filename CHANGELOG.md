@@ -1,3 +1,10 @@
+# [0.12.0](https://github.com/Fuse-Technical-Group/pyst2110/compare/v0.11.0...v0.12.0) (2026-12-19)
+
+
+### Features
+
+* **sdp:** give each RP 2110-23 constituent an offer of its own ([94c302c](https://github.com/Fuse-Technical-Group/pyst2110/commit/94c302c6efd5f8eb1f8ad41cb31b78f6a4822259))
+
 # [0.11.0](https://github.com/Fuse-Technical-Group/pyst2110/compare/v0.10.0...v0.11.0) (2026-11-14)
 
 
