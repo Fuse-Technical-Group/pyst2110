@@ -3,6 +3,121 @@
 Derived from [SPEC.md](SPEC.md). Sections are in build-dependency order.
 Completed work is removed; presence here means the work is not done.
 
+## An offer that states its clock §road:sdp-clock
+
+The emitted offer carries no `a=ts-refclk` and no `a=mediaclk`, which
+ST 2110-10 sections 8.2 and 8.3 require of every stream description, and
+the parse reads neither (§spec:sdp).
+
+### The clock a caller states §road:sdp-clock-write
+
+Add the reference and media clock values and write both lines in every
+media section `format_sdp`, `format_dup_sdp` and the group writers emit,
+warning where a caller states none, in `src/pyst2110/sdp.py` (§spec:sdp).
+
+### A clock stated on a written document §road:sdp-clock-restate
+
+Return a written document with each media section's two clock lines
+replaced by a clock given, in `src/pyst2110/sdp.py` (§spec:sdp). Depends
+on §road:sdp-clock-write.
+
+### The clock read back §road:sdp-clock-read
+
+Read each media section's clock into the same values from every parse in
+`src/pyst2110/sdp.py`, warning where a section states none and marking a
+reference form outside ST 2110-10's three (§spec:sdp). Depends on
+§road:sdp-clock-write.
+
+**Verify:** Format a single offer, a redundant pair and a four-constituent
+group with a grandmaster identity and domain 127, and confirm every media
+section carries `a=ts-refclk:ptp=IEEE1588-2008:` with that identity and
+domain and `a=mediaclk:direct=0`. Format one with a port's MAC address and
+confirm `a=ts-refclk:localmac=`. Format one with no clock and confirm an
+`SdpConformanceWarning` naming sections 8.2 and 8.3 and an offer carrying
+neither line. Restate the first offer with another grandmaster and confirm
+only the two lines of each section changed. Parse each back and confirm
+the clock equals the one written. Parse an offer whose reference is
+`ntp=` and confirm the text is kept and marked unrecognised.
+
+## A frame that lost its marker §road:unmarked-frame-end
+
+A hole that takes a marker merges two frames into one, and the frame
+tracker ends a frame on the marker alone (§spec:rtp).
+
+### The frame tracker ends a frame on its timestamp §road:timestamp-frame-end
+
+End a frame where the RTP timestamp moves forward with no marker before
+it, count the end as unmarked, and begin nothing on an earlier timestamp,
+in `src/pyst2110/framing.py` and the timing model's frame split in
+`src/pyst2110/timing.py` (§spec:rtp, §spec:timing).
+
+**Verify:** Feed the frame tracker three frames with the second frame's
+marker packet removed, and confirm it reports three frames and one
+unmarked end where it reported two frames before. Feed it a frame with one
+packet of the previous timestamp arriving late and confirm no frame
+begins there. Run `measure` over the same three frames and confirm no
+frame reads as overfilled. Confirm an interlaced flow still counts two
+fields a frame.
+
+## Conformance of what is read §road:sdp-conformance
+
+The video format parse says when it tolerates a missing rtpmap, and takes
+an offer's other gaps without a word, and the format drops the transfer
+characteristic an offer names (§spec:sdp).
+
+### The transfer characteristic carried §road:sdp-tcs
+
+Carry `TCS` on the video format in `src/pyst2110/sdp.py`, read with `SDR`
+for an offer that omits it, written only where it differs, and counted
+with colorimetry when the writer chooses `SSN` (§spec:sdp).
+
+### Every tolerated gap said, every unsafe one refused §road:sdp-tolerated-gaps
+
+`parse_video_format` in `src/pyst2110/sdp.py` fills in parameters
+ST 2110-20 section 7.2 and ST 2110-21 section 8.1 require of a sender: a
+missing `TP` reads as Narrow and a missing `colorimetry` as `UNSPECIFIED`,
+and `PM` and `SSN` are never read. Each has one reading, and shall be taken
+with an `SdpConformanceWarning` naming it. Two have none: a missing `depth`
+reads as 10 and a missing `sampling` as the empty string, and a guessed
+depth sizes every row wrong, so both shall be refused.
+
+**Verify:** Parse an offer carrying `TCS=PQ`, format it back and confirm
+the parameter survives; parse one with no `TCS` and confirm the format
+reads `SDR` and the offer written back carries no `TCS`. Confirm a group
+whose constituents differ in `TCS` is still refused. An offer missing each
+of `TP`, `colorimetry`, `PM` and `SSN`
+parses with one `SdpConformanceWarning` naming it; one missing `depth` or
+`sampling` raises naming it; and every fixture in the suite parses under the
+suite's error filter, given what it lacked.
+
+## Evidence from the wire §road:wire-evidence
+
+One capture from a commercial sender holds sequence numbers and arrival
+times alone, and the timing measurement is tested against loops written
+from the same reading of ST 2110-21 (§spec:testing).
+
+### A capture with its headers §road:header-capture
+
+Add a capture of a commercial sender that keeps each packet's RTP and
+payload header octets to `tests/captures/`, with its provenance inside the
+file, and parse it in `tests/test_path_equality.py` with no header rebuilt
+(§spec:testing). Blocked — needs a capture taken by a transport that
+keeps the header octets. Unblocked when one is recorded.
+
+### The measurement beside an independent analyser §road:analyser-cross-check
+
+Record an independent analyser's reading of the same capture in the
+fixture's provenance and assert that `measure` agrees with it, in
+`tests/test_timing.py` (§spec:testing, §spec:timing). Depends on
+§road:header-capture.
+
+**Verify:** Run the suite and confirm the capture's packets parse from
+their own header octets, that a share of them carry two segments, and that
+every descriptor places inside the raster the capture's offer names.
+Confirm the fixture names the analyser and its version, and that the peak
+`C_INST`, the peak `VRX` and the sender type `measure` reports equal the
+analyser's within the resolution it states.
+
 ## Key signals §road:key-signals
 
 ### Key pgroup geometry §road:key-geometry
@@ -160,26 +275,6 @@ UDP limit and confirm 1260 sample octets a packet and `PM=2110BPM` in the
 offer. Build 1080p59.94 at 1200 octets and confirm the block is byte for
 byte the one emitted before this section.
 
-## Conformance of what is read §road:sdp-conformance
-
-The video format parse says when it tolerates a missing rtpmap, and takes
-an offer's other gaps without a word (§spec:sdp).
-
-### Every tolerated gap said, every unsafe one refused §road:sdp-tolerated-gaps
-
-`parse_video_format` in `src/pyst2110/sdp.py` fills in parameters
-ST 2110-20 section 7.2 and ST 2110-21 section 8.1 require of a sender: a
-missing `TP` reads as Narrow and a missing `colorimetry` as `UNSPECIFIED`,
-and `PM` and `SSN` are never read. Each has one reading, and shall be taken
-with an `SdpConformanceWarning` naming it. Two have none: a missing `depth`
-reads as 10 and a missing `sampling` as the empty string, and a guessed
-depth sizes every row wrong, so both shall be refused.
-
-**Verify:** An offer missing each of `TP`, `colorimetry`, `PM` and `SSN`
-parses with one `SdpConformanceWarning` naming it; one missing `depth` or
-`sampling` raises naming it; and every fixture in the suite parses under the
-suite's error filter, given what it lacked.
-
 ## Future §road:future
 
 - **ipmx**: IPMX is ST 2110 with a different SDP profile and variable
@@ -192,17 +287,6 @@ suite's error filter, given what it lacked.
   `int()` on the way in and against the depths it permits on the way out,
   so it needs a depth that is not an integer as much as a table entry.
   `sampling=KEY` left this bullet for §road:key-signals.
-- **sdp-clock-attributes**: the one known ST 2110-10 non-conformance in
-  the emitted offer. Section 8.2 — "All stream descriptions shall have a
-  `ts-refclk` attribute" — and section 8.3 — "All stream descriptions
-  shall have a media-level `mediaclk` attribute" — and `format_sdp`
-  writes neither (`src/pyst2110/sdp.py`). Both name something this
-  library has no model of: a PTP grandmaster's clock identity and domain,
-  and whether the media clock is locked to it (`mediaclk:direct=0`) or
-  free-running (`mediaclk:sender`). Neither is derivable from a frame
-  index, so a caller that owns the clock appends them. Worth taking on
-  once something here knows what the clock is. A receiver that enforces
-  ST 2110-21 section 7.2.3 refuses an offer without them.
 - **timing-psf-and-field-pairing**: what §spec:timing defers. The
   `segmented` SDP parameter of ST 2110-20 is not parsed, so PsF reads as
   interlaced — which Table 1's 1125-line row covers — rather than as the
