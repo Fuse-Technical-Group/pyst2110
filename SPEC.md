@@ -104,7 +104,7 @@ every parse takes the sizes when a field's position depends on them.
 
 ## RTP §spec:rtp
 
-*Status: complete*
+*Status: in progress*
 
 The fixed twelve-byte header of RFC 3550 section 5.1, parsed vectorized
 across a chunk. SMPTE ST 2110-20 section 6.1.2 constrains what its fields
@@ -117,6 +117,21 @@ packet begins another. An interlaced flow marks twice per frame, so what a
 receiver counts there is fields. The rising edge rather than the bit: a
 duplicated final packet, or the same packet arriving on both legs of a
 redundant pair, would otherwise end a frame that had already ended.
+
+**A frame whose marker was lost still ends.** Every packet of a frame, or
+of a field when interlaced, carries one RTP timestamp, so a timestamp that
+moves forward with no rising edge before it ends the frame at the last
+packet of the earlier timestamp. The frame tracker counts such an end
+apart from a marked one, as an unmarked end, and a packet carrying an
+earlier timestamp than the frame in progress is a straggler that begins
+nothing.
+
+*Why the timestamp and not the marker alone*: a hole that takes a marker
+merges two frames into one. Measured on a capture that lost packets, the
+merged pair read as one frame of twice the packets, and the timing model
+measured a sender that overfilled its receiver. The loss is the network's
+and the frame count is the receiver's own, so one lost packet costs a
+receiver that waits for a marker two frames where it need cost one.
 
 The **sequence number** is sixteen bits and wraps. Loss is counted by
 differencing successive numbers in the thirty-two-bit space the extended
@@ -583,9 +598,13 @@ offer read without an rtpmap is taken the one way it can be — as
 `raw/90000` — with an `SdpConformanceWarning` naming what was missing. The
 suite makes that warning an error, so a fixture is a conforming offer
 unless its test says otherwise. What an offer contradicts is not
-tolerated: an encoding or a clock the parse would misread is refused. The
-required parameters the parse still defaults without a word are
-§road:sdp-conformance's.
+tolerated: an encoding or a clock the parse would misread is refused.
+
+A required parameter an offer lacks is read the same way. A missing `TP`,
+`colorimetry`, `PM` or `SSN` has one reading, and is taken with an
+`SdpConformanceWarning` naming it. A missing `depth` or `sampling` has
+none, and is refused naming the parameter, because a guessed depth sizes
+every row wrong.
 
 A parameter whose absence carries meaning is written only where it differs
 from that meaning. An absent `MAXUDP` *is* the standard limit, so writing
@@ -630,6 +649,22 @@ the set its colorimetry allows is refused on both paths, naming the
 parameter. An RP 2110-23 group carries one range, because the shared format
 carries it (§spec:multi-stream).
 
+`TCS`, section 7.3, names the transfer characteristic, and is carried
+through uninterpreted as colorimetry is. An absent `TCS` is `SDR`, so the
+format reads `SDR` from an offer that omits it and writes the parameter
+only where it differs. `SSN` follows the tokens an offer carries: one
+whose colorimetry or `TCS` is a value the 2022 edition added is written
+`ST2110-20:2022`.
+
+*Why a parameter nothing here reads is modelled*: an offer read and
+written back without it describes a PQ or HLG flow as SDR, and the
+consumer that converts samples to light then takes the wrong curve for
+every pixel. *Why an unknown token is carried where an unknown range is
+refused*: the list of transfer characteristics grew between editions, so
+a parse that refused a token would refuse the conforming sender of a later
+edition, and the consumer that knows its curves is the one placed to
+refuse.
+
 *Why refuse an unknown range rather than carry it*: a consumer converting
 samples to light reads the range to place black and white, so a token it
 cannot recognise changes every pixel it produces. Refusing it at the parse
@@ -647,11 +682,51 @@ multicast offer now names a sender or declares any-source; neither and
 both raise. A unicast destination has no group to filter and needs
 neither.
 
-The ST 2110-10 clock attributes are not written, and sections 8.2 and 8.3
-make them *shall* — this is a known gap in ST 2110-10 conformance, not an
-optional parameter declined. They name a PTP grandmaster and a media clock
-this library has no model of, and a synchronisation claimed but not held
-is worse than one left to the caller that owns it (§road:future).
+**The clock an offer states is the caller's, and an offer says when it
+states none.** ST 2110-10 section 8.2 requires a `ts-refclk` attribute of
+every stream description, and section 8.3 a media-level `mediaclk`. Both
+name what only the owner of the clock knows: the reference the sender's
+timestamps follow, and whether its media clock is locked to that
+reference. So the clock is a caller's value, as `TP` is. A reference is
+one of the three forms ST 2110-10 takes from RFC 7273: a PTP grandmaster's
+clock identity with its domain, a PTP reference stated traceable with no
+identity, or the sending port's own MAC address for a sender that follows
+no grandmaster. A media clock is `direct=0` where it is locked to the
+reference, and `sender` where it runs free.
+
+- The writer puts both lines in every media section it writes, a redundant
+  pair's legs and a group's constituents included, from one clock for the
+  document or one for each media section.
+- A clock is also stated on a document already written: the document comes
+  back with each media section's two lines replaced by the clock given.
+- An offer written with no clock carries neither line and raises an
+  `SdpConformanceWarning` naming sections 8.2 and 8.3.
+- The parse reads each media section's two lines into the same values. A
+  section lacking either reads as stating none, with the warning. A
+  reference in a form outside the three is read as its text and marked
+  unrecognised.
+
+*Why the caller's value and no default*: a grandmaster's identity and a
+lock are not derivable from a frame index, and a synchronisation claimed
+and not held is worse than one left out. A receiver that reads
+`ts-refclk:ptp` aligns the flow to that grandmaster, so a default would
+describe every sender as locked to a clock this library never read.
+
+*Why a warning and not a refusal*: an offer is often authored before the
+sender is running, by a tool that cannot read the port's clock, and the
+sender states the clock once it holds one. Refusing would make that author
+invent a reference. The warning keeps the omission from being made by
+forgetting, which is what a silent default allowed.
+
+*Why a clock is stated on a written document*: the sender that learns its
+reference after the offer was authored otherwise edits SDP lines itself,
+and an ST 2110 line written outside this library is the duplication it
+exists to end (§req:success).
+
+*Why an unrecognised reference is read and not refused*: RFC 7273 defines
+more forms than ST 2110-10 uses, and a receiver can render a flow whose
+reference it cannot name. Refusing the offer would cost the flow over a
+line the receiver may not need.
 
 Every value a caller supplies is validated before it is written, an SDP
 being line-structured. The bound is not CRLF but every character a line
@@ -1164,6 +1239,25 @@ Captures from real senders are the strongest evidence available without a
 NIC. Where a fixture is taken off the wire its provenance is recorded
 beside it — which sender, which format — because a capture whose origin is
 unknown proves nothing about conformance.
+
+A capture keeps each packet's RTP and payload header octets as the sender
+wrote them, beside its arrival time, where the capturing transport hands
+them over. The one capture from a commercial sender holds sequence numbers
+and arrival times alone, so the test that reads it rebuilds the headers
+around them, and every RFC 4175 reading is tied to vectors this project
+wrote and to no sender's own bytes. A capture with its headers holds a
+packetisation this library did not choose: payload sizes off the line
+grid, packets of two segments, and whatever a device sets in the fields
+the standard leaves open.
+
+The timing measurement is checked against an independent analyser's
+reading of the same capture. For a capture both read, the peak `C_INST`,
+the peak `VRX` and the sender type agree within the resolution the
+analyser states, and the fixture records the analyser and its version in
+its provenance. EBU LIST is the analyser the industry's interoperability
+events use. *Why an outside reading*: the measurement is tested against
+per-packet loops written from the same reading of ST 2110-21 as the
+measurement itself, so a misreading of the standard passes both.
 
 They live in `tests/captures/` as compressed `.npz`, and the provenance
 travels **inside the file** rather than in a note beside it, so a fixture
