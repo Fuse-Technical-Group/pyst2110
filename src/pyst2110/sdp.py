@@ -158,6 +158,9 @@ _DUP_LEGS = 2
 # PHASED divides time, and is recognised only to be refused by name.
 _PHASED = "PHASED"
 _RP_GROUPS = (_PHASED, MULTI_2SI, MULTI_SD)
+#: RP 2110-23 section 5.4's suffixes on a redundant group's tags.
+_PRIMARY_SUFFIX = "P"
+_SECONDARY_SUFFIX = "S"
 
 # ST 2110-20 section 7.3: an absent TCS means SDR, so two constituents that
 # differ only in whether they spell it out carry the same transfer.
@@ -345,7 +348,7 @@ def parse_dup_sdp(text: str) -> tuple[SdpFlow, SdpFlow]:
         raise ValueError(
             "the SDP carries ST 2022-7 over an RP 2110-23 group (section 5.4), "
             "a primary and a secondary group of constituents paired by 'DUP' "
-            "lines, which neither the pair parse nor parse_group_sdp reads"
+            "lines: parse_redundant_group_sdp reads both groups"
         )
 
     sections = _tagged_sections(_DUP, tags, _video_sections(session, media))
@@ -421,42 +424,211 @@ def parse_group_sdp(text: str) -> SdpGroup:
         raise ValueError(
             "the SDP carries ST 2022-7 over an RP 2110-23 group (section 5.4), "
             "a primary and a secondary group of constituents paired by 'DUP' "
-            "lines, which is not read here"
+            "lines: parse_redundant_group_sdp reads both groups"
         )
+    _check_tags(division, tags, _decimal_number)
+    sections = _tagged_sections(division, tags, _video_sections(session, media))
+    flows = tuple(
+        _flow(section, tag) for section, tag in zip(sections, tags, strict=True)
+    )
+    _check_constituent_flows(flows, tags)
+    video = _divided_format(division, sections, tags, len(tags))
+    return SdpGroup(division, flows, video)
+
+
+def parse_redundant_group_sdp(text: str) -> tuple[SdpGroup, SdpGroup]:
+    """Extracts ST 2022-7 over an RP 2110-23 group: the primary group and
+    the secondary group, each read as :func:`parse_group_sdp` reads one.
+
+    RP 2110-23 section 5.4 duplicates the division's ``a=group:`` line, one
+    for the primary constituents and one for the secondary, and pairs each
+    constituent's two streams with an RFC 7104 ``a=group:DUP`` line whose
+    first tag is the primary's. **The primary is the group the ``DUP`` lines
+    name first**, whatever order the group lines are written in. Tags
+    numbered ``1P`` to ``NP`` and ``1S`` to ``NS``, as the RP writes them,
+    are refused where the number differs from the position.
+
+    Raises ``ValueError`` for what :func:`parse_group_sdp` refuses of either
+    group, and for two groups of different divisions or counts; for ``DUP``
+    lines that do not pair each constituent's primary with its own
+    secondary, or that pair only some of them, since section 5.4 protects
+    all or none; for a constituent whose two streams name one address, port
+    and sender, which is one path described twice; for streams of differing
+    format; and for a document carrying no redundancy, which
+    :func:`parse_group_sdp` reads.
+
+    A stream and its duplicate of differing ``TROFF``, against section 5.4,
+    are read with an :class:`SdpConformanceWarning`, as the first stream's.
+    """
+    session, media = _sections(text)
+    groups = _division_groups(session)
+    pairs = _dup_pairs(session)
+    if len(groups) < _DUP_LEGS or not pairs:
+        raise ValueError(
+            "the SDP has no primary and secondary RP 2110-23 group paired by "
+            "'a=group:DUP' lines (section 5.4), so it carries no ST 2022-7 over "
+            "a group: parse_group_sdp reads a group without redundancy"
+        )
+    if len(groups) > _DUP_LEGS:
+        raise ValueError(
+            f"the SDP carries {len(groups)} division group lines; RP 2110-23 "
+            f"section 5.4 duplicates one into a primary and a secondary"
+        )
+    (division, first), (other, second) = groups
+    if _PHASED in (division, other):
+        raise ValueError(
+            "the SDP's 'a=group:PHASED' divides an essence in time, each phase "
+            "carrying its own RTP timestamps, and that frame schedule is not "
+            f"modelled here; {MULTI_2SI} and {MULTI_SD} are read"
+        )
+    if division != other:
+        raise ValueError(
+            f"the SDP's primary and secondary groups are {division} and "
+            f"{other}; a duplicate carries its primary's division"
+        )
+    lead = pairs[0][0]
+    if lead in second:
+        first, second = second, first
+    elif lead not in first:
+        raise ValueError(
+            f"the SDP's first 'a=group:DUP' names {lead!r}, which neither "
+            f"'a=group:{division}' line carries"
+        )
+    if len(first) != len(second):
+        raise ValueError(
+            f"the SDP's primary group names {len(first)} constituents and its "
+            f"secondary {len(second)}; RP 2110-23 section 5.4 protects every "
+            f"constituent or none"
+        )
+    _check_tags(division, first, _redundant_number)
+    _check_tags(division, second, _redundant_number)
+    _check_dup_pairs(pairs, first, second)
+
+    count = len(first)
+    tags = (*first, *second)
+    sections = _tagged_sections(division, tags, _video_sections(session, media))
+    flows = tuple(
+        _flow(section, tag) for section, tag in zip(sections, tags, strict=True)
+    )
+    primary, secondary = flows[:count], flows[count:]
+    _check_constituent_flows(primary, first)
+    _check_constituent_flows(secondary, second)
+    for tag, one, other_leg in zip(first, primary, secondary, strict=True):
+        if one == other_leg:
+            raise ValueError(
+                f"constituent {tag!r}'s two streams both name "
+                f"{one.destination_ip} port {one.destination_port} and the same "
+                f"sender, which is one path described twice rather than the two "
+                f"ST 2022-7 protects with"
+            )
+    video = _divided_format(division, sections, tags, count)
+    return SdpGroup(division, primary, video), SdpGroup(division, secondary, video)
+
+
+def _check_dup_pairs(
+    pairs: Sequence[tuple[str, ...]], primary: Sequence[str], secondary: Sequence[str]
+) -> None:
+    """Refuses ``DUP`` lines that do not pair every primary constituent with
+    its own secondary, once each."""
+    expected = set(zip(primary, secondary, strict=True))
+    for pair in pairs:
+        if pair not in expected:
+            raise ValueError(
+                f"the SDP's 'a=group:DUP {' '.join(pair)}' does not pair a "
+                f"primary constituent with its own secondary; RP 2110-23 "
+                f"section 5.4 pairs each position's two streams, primary first"
+            )
+    if len(set(pairs)) != len(pairs) or len(pairs) != len(expected):
+        raise ValueError(
+            f"the SDP's 'a=group:DUP' lines pair {len(set(pairs))} of its "
+            f"{len(expected)} constituents; RP 2110-23 section 5.4 protects "
+            f"either all of them or none"
+        )
+
+
+def _check_tags(
+    division: str, tags: Sequence[str], number: Callable[[str], int | None]
+) -> None:
+    """Refuses a group of a count the RP does not define, or a tag whose
+    number, as ``number`` reads it, is not its position."""
     if len(tags) not in CONSTITUENT_COUNTS:
         raise ValueError(
             f"the SDP's 'a=group:{division}' names {len(tags)} constituents; "
             f"RP 2110-23 divides an essence into 4 or 16"
         )
     for position, tag in enumerate(tags, start=1):
-        if _decimal(tag) and int(tag) != position:
+        numbered = number(tag)
+        if numbered is not None and numbered != position:
             raise ValueError(
                 f"the SDP's 'a=group:{division}' puts tag {tag!r} in position "
                 f"{position}; RP 2110-23 numbers each constituent's tag by its "
                 f"position, so the document names two sub-images for one flow"
             )
 
-    sections = _tagged_sections(division, tags, _video_sections(session, media))
-    flows = tuple(
-        _flow(section, tag) for section, tag in zip(sections, tags, strict=True)
-    )
-    _check_constituent_flows(flows, tags)
 
+def _decimal_number(tag: str) -> int | None:
+    """A plain group's tag number: the tag, where it is decimal."""
+    return int(tag) if _decimal(tag) else None
+
+
+def _redundant_number(tag: str) -> int | None:
+    """A redundant group's tag number: section 5.4's ``1P`` or ``1S`` less
+    its suffix, or a decimal tag."""
+    if tag[-1:] in (_PRIMARY_SUFFIX, _SECONDARY_SUFFIX):
+        tag = tag[:-1]
+    return _decimal_number(tag)
+
+
+def _divided_format(
+    division: str, sections: Sequence[_MediaSection], tags: Sequence[str], count: int
+) -> SdpVideo:
+    """The one sub-image format ``sections`` share, for a division of
+    ``count`` constituents, refusing what the division cannot carry."""
     formats: list[tuple[SdpVideo, dict[str, str]]] = []
     for section, tag in zip(sections, tags, strict=True):
         try:
-            formats.append(_video_format(list(section.lines), stacklevel=4))
+            formats.append(_video_format(list(section.lines), stacklevel=5))
         except ValueError as exc:
             raise ValueError(f"the SDP's {tag!r} constituent: {exc}") from exc
     video = _shared_format(formats, tags)
     sub_image_size(
-        video.width * math.isqrt(len(tags)),
-        video.height * math.isqrt(len(tags)),
+        video.width * math.isqrt(count),
+        video.height * math.isqrt(count),
         division=division,
-        count=len(tags),
+        count=count,
     )
     _check_divided_sampling(video, division)
-    return SdpGroup(division, flows, video)
+    return video
+
+
+def constituent_sdps(text: str) -> tuple[str, ...]:
+    """Returns the single-flow offer of each constituent of the RP 2110-23
+    group ``text`` describes, in group order.
+
+    RP 2110-23 section 5.3 asks a sender for "an SDP object for each RTP
+    stream" built to ST 2110-10, and the group document in addition. Each
+    offer here is the group's session-level lines without its ``a=group:``
+    line, then that constituent's own block without its ``a=mid:`` line, so
+    whatever the group's writer stated, a block's clock attributes
+    included, the constituent's offer states too (§spec:multi-stream).
+
+    ``text`` is read by :func:`parse_group_sdp` first, so a document that
+    is not a group, or one that read refuses, raises its ``ValueError``.
+    """
+    group = parse_group_sdp(text)
+    session, media = _sections(text)
+    tags = dict(_division_groups(session))[group.division]
+    sections = _tagged_sections(group.division, tags, _video_sections(session, media))
+    shared = [line for line in session if line and not line.startswith("a=group:")]
+    return tuple(
+        "".join(f"{line}\r\n" for line in (*shared, *_own_lines(section)))
+        for section in sections
+    )
+
+
+def _own_lines(section: _MediaSection) -> list[str]:
+    """A constituent block's lines, less the tag that ties it to its group."""
+    return [line for line in section.lines if line and not line.startswith("a=mid:")]
 
 
 def _check_constituent_flows(flows: Sequence[SdpFlow], tags: Sequence[str]) -> None:
@@ -524,7 +696,7 @@ def _shared_format(
             "section 5.5 requires one for every constituent, and the first "
             "constituent's is read",
             SdpConformanceWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
     return first
 
@@ -578,6 +750,12 @@ def _division_groups(session: list[str]) -> list[tuple[str, tuple[str, ...]]]:
 def _refuse_division(session: list[str]) -> None:
     """Refuse an RP 2110-23 group where one flow is asked for."""
     groups = _division_groups(session)
+    if len(groups) > 1 and _dup_tags(session) is not None:
+        raise ValueError(
+            "the SDP carries ST 2022-7 over an RP 2110-23 group (section 5.4), "
+            "so one flow would be one stream of one constituent of it: "
+            "parse_redundant_group_sdp reads both groups"
+        )
     if groups:
         raise ValueError(
             f"the SDP groups its media with a session-level 'a=group:"
@@ -706,6 +884,17 @@ def _attribute(lines: list[str], prefix: str, read: Callable[[str], str]) -> str
 def _mid(line: str) -> str:
     """``a=mid:S1a`` — RFC 5888's identification tag for a media section."""
     return line[len("a=mid:") :].strip()
+
+
+def _dup_pairs(session: list[str]) -> list[tuple[str, ...]]:
+    """The tags of every ``a=group:DUP`` line, in document order."""
+    pairs: list[tuple[str, ...]] = []
+    for line in session:
+        if line.startswith("a=group:"):
+            fields = line[len("a=group:") :].split()
+            if fields[:1] == [_DUP]:
+                pairs.append(tuple(fields[1:]))
+    return pairs
 
 
 def _dup_tags(session: list[str]) -> tuple[str, ...] | None:
@@ -1059,7 +1248,9 @@ def format_sdp(
     return _offer(
         (flow,),
         video,
-        semantics=None,
+        group_lines=(),
+        tags=("",),
+        mid_last=False,
         payload_type=payload_type,
         sender_type=sender_type,
         any_source=any_source,
@@ -1109,7 +1300,10 @@ def format_dup_sdp(
     return _offer(
         (first, second),
         video,
-        semantics=_DUP,
+        group_lines=(f"a=group:{_DUP} 1 2",),
+        tags=("1", "2"),
+        # A pair keeps the place it has always been written in.
+        mid_last=False,
         payload_type=payload_type,
         sender_type=sender_type,
         any_source=any_source,
@@ -1156,6 +1350,99 @@ def format_group_sdp(
     for two constituents on one multicast address, which section 5.6
     forbids, and for two that name one address, port and sender.
     """
+    _check_group(flows, video, division)
+    return _offer(
+        flows,
+        video,
+        group_lines=(f"a=group:{division} {' '.join(_numbered(len(flows)))}",),
+        tags=_numbered(len(flows)),
+        mid_last=True,
+        payload_type=payload_type,
+        sender_type=sender_type,
+        any_source=any_source,
+        session_name=session_name,
+        session_id=session_id,
+        ttl=ttl,
+    )
+
+
+def format_redundant_group_sdp(
+    primary: Sequence[SdpFlow],
+    secondary: Sequence[SdpFlow],
+    video: SdpVideo,
+    *,
+    division: str = MULTI_2SI,
+    payload_type: int = _DEFAULT_PAYLOAD_TYPE,
+    sender_type: str | None = None,
+    any_source: bool = False,
+    session_name: str = " ",
+    session_id: int = 0,
+    ttl: int = 64,
+) -> str:
+    """Writes the one offer that describes ST 2022-7 over an RP 2110-23
+    group.
+
+    :func:`format_group_sdp`'s document for two groups, as RP 2110-23
+    section 5.4 lays it out: the division's ``a=group:`` line once for the
+    ``primary`` constituents, tagged ``1P`` to ``NP``, and once for the
+    ``secondary`` ones, tagged ``1S`` to ``NS``, then an RFC 7104
+    ``a=group:DUP`` line pairing each constituent's two streams, primary
+    first. The primary blocks are written before the secondary ones, each
+    ending in its ``a=mid:``, and every block carries ``video``, so a stream
+    and its duplicate carry one ``TROFF``. :func:`parse_redundant_group_sdp`
+    reads both groups back in order.
+
+    Raises ``ValueError`` for what :func:`format_group_sdp` refuses of either
+    group, for groups of unequal counts, since section 5.4 protects every
+    constituent or none, and for a constituent whose two streams name one
+    destination, port and sender, which is one path written twice.
+    """
+    if len(primary) != len(secondary):
+        raise ValueError(
+            f"a primary group of {len(primary)} constituents and a secondary "
+            f"one of {len(secondary)}: RP 2110-23 section 5.4 protects every "
+            f"constituent or none, so each needs a secondary stream"
+        )
+    _check_group(primary, video, division)
+    _check_group(secondary, video, division)
+    for number, (first, second) in enumerate(
+        zip(primary, secondary, strict=True), start=1
+    ):
+        if first == second:
+            raise ValueError(
+                f"constituent {number}'s two streams both name "
+                f"{first.destination_ip} port {first.destination_port} and the "
+                f"same sender, which is one path written twice rather than the "
+                f"two ST 2022-7 protects with"
+            )
+    count = len(primary)
+    primary_tags = _numbered(count, _PRIMARY_SUFFIX)
+    secondary_tags = _numbered(count, _SECONDARY_SUFFIX)
+    return _offer(
+        (*primary, *secondary),
+        video,
+        group_lines=(
+            f"a=group:{division} {' '.join(primary_tags)}",
+            f"a=group:{division} {' '.join(secondary_tags)}",
+            *(
+                f"a=group:{_DUP} {first} {second}"
+                for first, second in zip(primary_tags, secondary_tags, strict=True)
+            ),
+        ),
+        tags=(*primary_tags, *secondary_tags),
+        mid_last=True,
+        payload_type=payload_type,
+        sender_type=sender_type,
+        any_source=any_source,
+        session_name=session_name,
+        session_id=session_id,
+        ttl=ttl,
+    )
+
+
+def _check_group(flows: Sequence[SdpFlow], video: SdpVideo, division: str) -> None:
+    """Refuses what :func:`format_group_sdp` lists for one group's
+    constituents."""
     if division == _PHASED:
         raise ValueError(
             "PHASED divides an essence in time, each phase carrying its own RTP "
@@ -1194,24 +1481,23 @@ def format_group_sdp(
                 f"RP 2110-23 section 5.6 requires a distinct one for each"
             )
         multicast.add(str(destination))
-    return _offer(
-        flows,
-        video,
-        semantics=division,
-        payload_type=payload_type,
-        sender_type=sender_type,
-        any_source=any_source,
-        session_name=session_name,
-        session_id=session_id,
-        ttl=ttl,
-    )
+
+
+def _numbered(count: int, suffix: str = "") -> tuple[str, ...]:
+    """Tags 1 to ``count``. RFC 5888 leaves a tag's value to the document,
+    and RFC 7104's and RP 2110-23's examples both number them; RP 2110-23
+    section 5.3 makes the number the constituent's, and section 5.4 suffixes
+    it ``P`` or ``S`` for the primary or secondary group."""
+    return tuple(f"{n}{suffix}" for n in range(1, count + 1))
 
 
 def _offer(
     flows: Sequence[SdpFlow],
     video: SdpVideo,
     *,
-    semantics: str | None,
+    group_lines: Sequence[str],
+    tags: Sequence[str],
+    mid_last: bool,
     payload_type: int,
     sender_type: str | None,
     any_source: bool,
@@ -1224,8 +1510,12 @@ def _offer(
 
     One writer for all three, because a single-leg offer, one leg of a pair
     and one constituent of a group are the same media section under the same
-    rules: two copies of them are two chances to disagree. ``semantics`` is
-    the ``a=group:`` grouping the flows, or ``None`` for a single flow.
+    rules: two copies of them are two chances to disagree. ``group_lines``
+    are the session-level ``a=group:`` lines grouping the flows, none for a
+    single flow, and ``tags`` each flow's ``a=mid:`` tag, empty for none.
+    ``mid_last`` ends each section with its tag, as RP 2110-23 section 5.3
+    lays a constituent out, where a pair writes it after the ``a=``
+    ``source-filter``.
     """
     destinations = [_address(flow.destination_ip, "destination") for flow in flows]
     origins = [
@@ -1268,15 +1558,7 @@ def _offer(
         f"s={session_name}",
         "t=0 0",
     ]
-    # RFC 5888 leaves a tag's value to the document, and RFC 7104's and
-    # RP 2110-23's examples both number them; RP 2110-23 section 5.3 makes the
-    # number the constituent's.
-    tags = tuple(str(n) for n in range(1, len(flows) + 1)) if semantics else ("",)
-    if semantics:
-        lines.append(f"a=group:{semantics} {' '.join(tags)}")
-    # RP 2110-23 section 5.3 ends each constituent's section with its a=mid:.
-    # A pair keeps the place it has always been written in.
-    mid_last = semantics in _RP_GROUPS
+    lines.extend(group_lines)
     for flow, destination, leg_origin, tag in zip(
         flows, destinations, origins, tags, strict=True
     ):

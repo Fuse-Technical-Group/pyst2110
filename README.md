@@ -1,33 +1,50 @@
 # pyst2110
 
-SMPTE ST 2110 protocol for Python: RTP and RFC 4175 headers read and
-written, frame boundaries, sequence-loss accounting, pgroup geometry, and
-SDP.
+pyst2110 reads and writes the packet headers and session descriptions of
+SMPTE ST 2110 video, so Python code that receives or sends an uncompressed
+video flow over IP knows where each packet's pixels belong. It interprets
+headers and never moves a pixel itself.
 
-> [REQUIREMENTS.md](REQUIREMENTS.md) — the problem.
-> [SPEC.md](SPEC.md) — the design and its rationale.
-> [ROADMAP.md](ROADMAP.md) — what is not built yet.
+ST 2110 carries each video flow as a stream of RTP packets. RTP is the
+real-time transport protocol, and RFC 4175 defines how its packets carry
+uncompressed video. Each packet holds pieces of the picture, and a small
+payload header says which row each piece belongs to and where along the
+row it starts. Each flow has a session description (SDP), a short text
+document that gives its destination address and picture format.
+pyst2110 turns both into numbers a program can act on.
+
+That role sits between two others, and the library stays out of both:
 
 | Layer | Owns |
 | --- | --- |
 | A transport binding (a NIC binding, a socket, a capture file) | Moving bytes |
-| **pyst2110** | RTP + RFC 4175 headers, geometry, SDP, ST 2110-21 timing |
-| The consuming runtime | Pixels — packing, unpacking, colour |
+| **pyst2110** | RTP and RFC 4175 headers, geometry, SDP, ST 2110-21 timing |
+| The consuming runtime | Pixels: packing, unpacking, color |
 
-The layer between a transport and a raster: it says what packet headers
-mean and where their payloads belong, and never moves a pixel itself.
-numpy is the only runtime dependency — no vendor SDK, no transport
-binding, no NIC and no licence, so it runs anywhere CI does.
+Because the library owns only the meaning of the headers, it needs no
+vendor SDK, no network card, and no license. numpy is its only runtime
+dependency, so it runs anywhere CI does.
 
-## Install
+## Installation
 
-From PyPI:
+pyst2110 needs Python 3.12 or later. Add it to a project from PyPI:
 
 ```bash
 uv add pyst2110
 ```
 
 ## Usage
+
+Every function that reads packets takes a whole chunk of them at once, as
+a two-dimensional `uint8` array with one row per packet. It returns one
+array per header field. That is the shape a receiver with header-data
+split already hands out, where the network card writes each packet's
+headers and payload into separate buffers.
+
+### Read a flow's description
+
+Start from the SDP offer, which says where the flow is and what its
+pictures look like:
 
 ```python
 from pyst2110 import parse_sdp, parse_video_format
@@ -37,32 +54,47 @@ flow = parse_sdp(offer)  # destination address, port, source filter
 video = parse_video_format(offer)  # width, height, rate, sampling, depth
 ```
 
-Parsing is vectorized over whole chunks: every function takes a
-two-dimensional `uint8` array, one row per packet, and returns one array
-per field — the shape a header-data-split receiver already hands out.
+The format covers every sampling ST 2110-20 lists, at the bit depths its
+tables give:
 
-Header fields are reported as the wire declared them, this being a parse
-and not a filter. A packet is free to name a row outside the image, so
-`fits_raster` masks the descriptors that name a place inside the flow's
-raster and a consumer places only those:
+- RGB, YCbCr, CLYCbCr and ICtCp at 4:4:4, 4:2:2 and 4:2:0.
+- XYZ.
+
+The sample range a flow declares with `RANGE` is `video.range`, one of
+`RANGES`. Like the colorimetry, the library carries it without
+interpreting it.
+
+### Place received packets
+
+The RTP parse finds each packet's payload, and the payload parse reads the
+row and sample position of every piece it holds:
 
 ```python
+from pyst2110 import fits_raster, parse_payload_headers, parse_rtp, raster_offset
+
+rtp = parse_rtp(packets)
+payload = parse_payload_headers(packets, rtp.payload_offset)
 fits = fits_raster(video, payload.line, payload.offset_samples)
 starts = raster_offset(video, payload.line[fits], payload.offset_samples[fits])
 ```
 
-The offsets index a frame buffer of `frame_bytes(video)` octets, which
-holds the pgroups line after line in wire order. Every sampling ST 2110-20
-lists is carried: RGB and YCbCr, CLYCbCr and ICtCp at 4:4:4, 4:2:2 and
-4:2:0, and XYZ, at the depths its tables give. A 4:2:0 pgroup spans two
-rows, so one line of that buffer holds a pair of rows, and `pgroup_rows`
-reports the two. The sample range a flow declares with `RANGE` is
-`video.range`, one of `RANGES`, and like the colorimetry it is carried
-without interpretation.
+Header fields come back as the wire declared them, because this is a
+parse and not a filter. A packet is free to name a row outside the
+picture, so `fits_raster` marks the pieces that land inside the flow's
+raster, and a consumer places only those.
 
-Sending is the same shape in reverse. A frame's headers are built once
-for a format and payload size, then stamped per frame with the only two
-fields that move — the sequence numbers and the media timestamp:
+The offsets index a frame buffer of `frame_bytes(video)` octets. That
+buffer holds the pgroups line after line, in wire order. A pgroup is the
+smallest run of samples that ends on a byte boundary. A 4:2:0 pgroup spans
+two rows, so one line of the buffer holds a pair of rows, and
+`pgroup_rows` reports the two.
+
+### Send a frame
+
+Sending works the same way in reverse. The library builds a frame's
+headers once for a format and payload size. After that, only the sequence
+numbers and the media timestamp change from frame to frame, so each frame
+restamps those two:
 
 ```python
 from pyst2110 import FrameHeaders, choose_payload_size, format_sdp, max_payload_size
@@ -75,16 +107,44 @@ for index in range(frames):
 offer = format_sdp(flow, video, session_name="my sender")  # what was sent
 ```
 
-The offer carries the media type parameters ST 2110-20 section 7.2 and
-ST 2110-21 section 8.1 require of a sender. `TP` describes the pacing,
-which is the transport's and not this library's, so `sender_type=` is
-the caller's to set — it defaults to `2110TPN`. A multicast `flow` names
-its sender or passes `any_source=True`; see §spec:sdp for why that is a
-choice rather than a default.
+`frame_offset_octets` says which octets of the frame buffer each packet
+carries. Moving those octets is the consumer's job, as it is when
+receiving.
 
-An ST 2022-7 redundant pair is one offer and not two. `format_dup_sdp`
-writes RFC 7104's grouping — a session-level `a=group:DUP` over two
-`m=video` blocks, each with its own address and sender — and
+`stamp` returns the same array every time and restamps it in place, which
+keeps the loop from allocating a frame of headers per frame. As a result,
+`headers` is valid only until the next `stamp`. If a caller queues two
+frames at once, it copies the first.
+
+### Write the offer
+
+The offer that `format_sdp` writes carries the media type parameters that
+ST 2110-20 section 7.2 and ST 2110-21 section 8.1 require of a sender.
+Some of them depend on choices the caller makes:
+
+- `TP` describes how the sender paces its packets. Pacing belongs to the
+  transport rather than to this library, so the caller sets it with
+  `sender_type=`. It defaults to the format's own `TP`, which is
+  `2110TPN` when the parsed offer named none.
+- A multicast `flow` names its sender, or the call passes
+  `any_source=True`. The library refuses an offer that makes neither
+  choice, because at least one transmit SDK refuses an offer that made it
+  by accident.
+- `session_name` defaults to the single space that RFC 4566 section 5.3
+  prescribes for a session with no meaningful name.
+
+Name the session whenever a sender reads the offer
+back, because at
+least one transmit SDK refuses the unnamed default. NVIDIA Rivermax
+reports `'x=<token>' format not found` and fails to create the stream,
+yet it accepts the same document once the session has a name.
+
+### Describe a redundant pair
+
+An ST 2022-7 redundant pair sends the same flow twice over separate
+networks, and it is one offer rather than two. `format_dup_sdp` writes the
+grouping that RFC 7104 defines: a session-level `a=group:DUP` over two
+`m=video` blocks. Each block carries its own address and sender.
 `parse_dup_sdp` reads both legs back, in the order the group names them:
 
 ```python
@@ -94,16 +154,18 @@ offer = format_dup_sdp(red, blue, video, session_name="my sender")
 first, second = parse_dup_sdp(offer)
 ```
 
-A document whose `DUP` tags and media blocks disagree is refused rather
-than read as a single-leg offer, and `parse_sdp` refuses a grouped offer
-for the same reason: a sender that emitted one leg where two were meant
-sends unprotected essence and reports success.
+The library refuses a document whose `DUP` tags and media blocks
+disagree, rather than read it as a single-leg offer. For the same reason,
+`parse_sdp` refuses a grouped offer. Otherwise a sender that emitted one
+leg where two were meant would send unprotected video and report success.
 
-One essence over several flows is one offer too. SMPTE RP 2110-23 carries
-a picture as four or sixteen ST 2110-20 flows, each a sub-image, grouped
-by `a=group:MULTI-2SI` (two-sample interleave) or `a=group:MULTI-SD`
-(square division). `format_group_sdp` writes the group from the
-constituent flows and their shared sub-image format, and
+### Describe a divided picture
+
+SMPTE RP 2110-23 carries one large picture as four or sixteen ST 2110-20
+flows, each holding a sub-image. The group names its division:
+`a=group:MULTI-2SI` for two-sample interleave, or `a=group:MULTI-SD` for
+square division. This is also one offer. `format_group_sdp` writes the
+group from the flows and the sub-image format they share, and
 `parse_group_sdp` reads it back:
 
 ```python
@@ -117,70 +179,83 @@ raster = {
     "division": group.division,
     "count": len(group.flows),
 }
-x, y = to_essence(2, columns, row, **raster)  # where constituent 2's pixels sit
+x, y = to_essence(2, columns, row, **raster)  # where flow 2's pixels sit
 ```
 
+`constituent_sdps` returns each flow's own single-flow offer, which RP
+2110-23 section 5.3 asks a sender to provide beside the group. A controller
+that routes one flow at a time reads that offer with `parse_sdp`.
+
 `parse_sdp` and `parse_video_format` refuse a group document and name
-`parse_group_sdp`, because a constituent read alone is a quarter of the
-picture. `pyst2110.division` maps essence pixels to constituent pixels
-and back, closed form over coordinate arrays, and its `split` and
-`reassemble` are the reference move an accelerated gather is checked
-against. The temporal `PHASED` division and ST 2022-7 over a group are
-refused by name.
+`parse_group_sdp` in the error. A single flow read alone is only a part of
+the picture, so treating it as the whole would be wrong.
 
-`session_name` defaults to the single space RFC 4566 section 5.3 prescribes
-for a session with no meaningful name — and at least one transmit SDK refuses
-it, so name the session where a sender will read the offer back. NVIDIA
-Rivermax reports `'x=<token>' format not found` and fails stream creation,
-accepting the same document once it is named.
+`pyst2110.division` maps pixels of the whole picture to pixels of each
+flow and back, in closed form over coordinate arrays. Its `split` and
+`reassemble` functions are the reference that a faster gather is checked
+against. The library refuses by name the time-based `PHASED` division.
 
-`frame_offset_octets` says which octets of the frame buffer each packet
-carries. Moving them is the consumer's, as on the receive side.
-
-`stamp` hands back the same array every time, restamped in place — that
-is what keeps the loop above from allocating a frame of headers per
-frame. So `headers` is only valid until the next `stamp`: a caller
-queueing two frames at once copies the first.
+ST 2022-7 over a group sends each flow of the divided picture twice.
+`format_redundant_group_sdp` writes the offer from a primary and a
+secondary set of flows, and `parse_redundant_group_sdp` returns the two
+groups, primary first.
 
 ## API
 
-Everything is re-exported from the top-level package, and the
-docstrings there are the authority; `help(pyst2110)` is the index.
+The top-level package re-exports every public name, and the docstrings
+there are the authority. `help(pyst2110)` is the index.
 
-Both paths are built: SDP parsing and emit — the single-leg offer, the
-ST 2022-7 pair and the RP 2110-23 group — the RP 2110-23 division mapping,
-the RFC 3550 header parse, format geometry, sequence and
-frame tracking, RFC 4175 payload descriptors, the transmit header block,
-the ST 2022-7 reconstruction of one flow from two legs, and the ST 2110-21
-timing model — read schedules, sender limits, and the two leaky buckets
-that judge a capture's emission instants. What is not built is listed in
-[ROADMAP.md](ROADMAP.md).
+Both the receive and the send paths are built. They cover:
+
+- SDP parsing and writing, for the single-leg offer, the ST 2022-7 pair
+  and the RP 2110-23 group.
+- The RP 2110-23 division mapping.
+- The RTP header parse of RFC 3550, and the RFC 4175 payload headers.
+- Format geometry.
+- Sequence and frame tracking.
+- The transmit header block.
+- The ST 2022-7 reconstruction of one flow from two legs.
+- The ST 2110-21 timing model: read schedules, sender limits, and the two
+  leaky buckets that judge when a capture's packets left the sender.
+
+[ROADMAP.md](ROADMAP.md) lists what is not built yet.
 
 ## Development
+
+The design lives in three documents. [REQUIREMENTS.md](REQUIREMENTS.md)
+states the problem, [SPEC.md](SPEC.md) records the design and its
+rationale, and [ROADMAP.md](ROADMAP.md) tracks the work that remains.
+
+To run the checks CI runs, at CI's tool versions, use `bfh-check`:
 
 ```bash
 uvx --from "git+https://github.com/repentsinner/bug-free-happiness@v0.10.0#subdirectory=.github/tools/python" bfh-check
 ```
 
-`bfh-check` runs the checks CI runs, at CI's tool versions: `uv sync --locked`, ruff's lint and format checks, pyright, and pytest. Its release is the one `.github/workflows/quality.yml` pins.
+It runs `uv sync --locked`, ruff's lint and format checks, pyright, and
+pytest. Its release is the one that `.github/workflows/quality.yml` pins.
 
 `tests/test_properties.py` checks the parsers and round trips on inputs
-Hypothesis generates. CI draws 100 examples a property; for a longer local
-search, run `HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_properties.py`,
-which draws 10,000.
+that Hypothesis generates. CI draws 100 examples for each property. For a
+longer local search, which draws 10,000, run:
+
+```bash
+HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_properties.py
+```
 
 On a pull request that changes `src/pyst2110/`, the advisory `mutation`
-workflow mutates the modules it touched, on the base branch and on the change,
-and lists in its job summary each mutant the change's tests let survive. To run
-the same report locally, across every module and every core:
+workflow mutates the modules the change touched, on both the base branch
+and the change. Its job summary lists each mutant that the change's tests
+let survive. To run the same report locally across every module and every
+core:
 
 ```bash
 uv run --group mutation python tools/mutation_report.py run \
-    _chunk division framing geometry payload redundancy rtp sdp timing transmit \
+    _chunk _layout division framing geometry payload redundancy rtp sdp timing transmit \
     --out survivors.json
 ```
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The standards this implements are public and
-an implementation of them should be too.
+MIT. See [LICENSE](LICENSE). The standards this library implements are
+public, and an implementation of them should be too.

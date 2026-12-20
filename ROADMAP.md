@@ -211,9 +211,6 @@ suite's error filter, given what it lacked.
 - **phased-groups**: RP 2110-23's `PHASED` division, a high-frame-rate
   essence carried as lower-rate phases with differing RTP timestamps.
   §spec:multi-stream refuses it by name until something asks for it.
-- **redundant-groups**: RP 2110-23 section 5.4's ST 2022-7 over a group,
-  `P` and `S` group lines with an `a=group:DUP` per constituent. It joins
-  §spec:redundancy's pair parse to §spec:multi-stream's group parse.
 - **partial-pgroup-widths**: ST 2110-20 section 6.2.1 permits a row whose
   width is not a whole number of pgroups, the sender filling the final
   pgroup's spare positions with zero and the SRD Length counting the fill.
